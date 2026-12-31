@@ -2,7 +2,7 @@
 
 ripgrep for the text inside your images.
 
-![picrg's welcome screen, with a magpie carrying a photo](https://raw.githubusercontent.com/MohibShaikh/picrg/main/assets/magpic.png)
+![picrg's welcome screen, with a magpie carrying a photo](assets/magpic.png)
 
 You remember a screenshot said "connection refused" but not which one it was. Search for it:
 
@@ -10,7 +10,7 @@ You remember a screenshot said "connection refused" but not which one it was. Se
 picrg -i "connection refused" ~/Pictures
 ```
 
-![Search results grouped by image, with matches in red](https://raw.githubusercontent.com/MohibShaikh/picrg/main/assets/results.png)
+![Search results grouped by image, with matches in red](assets/results.png)
 
 The first search reads every image and saves the text. Later searches only look at the saved text. On my 2017 laptop CPU (i7-8650U), 434 images took 64 seconds the first time and about 40 ms after that.
 
