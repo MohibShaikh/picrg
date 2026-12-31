@@ -30,10 +30,12 @@ I measured that on a 2017 laptop CPU (i7-8650U) with no GPU.
 ## Install
 
 ```sh
-cargo install picrg
+npm install -g picrg
 ```
 
-Or download a build from [Releases](https://github.com/MohibShaikh/picrg/releases).
+or `cargo install picrg`, or download it from [Releases](https://github.com/MohibShaikh/picrg/releases).
+
+It runs on Linux (x64 and arm64, glibc 2.39 or newer, such as Ubuntu 24.04) and Windows x64. It doesn't work on macOS yet.
 
 ## Use
 
