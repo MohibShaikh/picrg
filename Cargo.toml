@@ -2,6 +2,12 @@
 name = "picrg"
 version = "0.1.0"
 edition = "2024"
+description = "ripgrep for the text inside your images"
+license = "MIT AND Apache-2.0"
+repository = "https://github.com/MohibShaikh/picrg"
+keywords = ["ocr", "grep", "search", "images", "screenshots"]
+categories = ["command-line-utilities"]
+exclude = ["assets", ".github"]
 
 [dependencies]
 anyhow = "1.0.105"
