@@ -6,9 +6,9 @@
 //! its check for pages that are sideways or upside down.
 
 use crate::boxes::{self, Quad, distance};
+use crate::engine::{Engine, Model};
 use anyhow::Result;
 use image::{DynamicImage, ImageDecoder, ImageReader, RgbImage};
-use ort::{environment::Environment, inputs, session::Session, value::Tensor};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -47,8 +47,8 @@ pub struct Line {
 
 /// Reads one image at a time. To read several at once, use one per thread.
 pub struct Ocr {
-    detector: Session,
-    reader: Session,
+    detector: Model,
+    reader: Model,
     characters: Vec<char>,
 }
 
@@ -58,21 +58,16 @@ impl Ocr {
     pub fn load_workers(images: usize) -> Result<Vec<Ocr>> {
         let cores = num_cpus::get_physical().max(1);
         let workers = cores.min(images).max(1);
-        let env = ort::init().with_telemetry(false).build()?;
+        let engine = Engine::new()?;
         (0..workers)
-            .map(|_| Ocr::load(&env, cores / workers))
+            .map(|_| Ocr::load(&engine, cores / workers))
             .collect()
     }
 
-    fn load(env: &Environment, threads: usize) -> Result<Ocr> {
-        let session = |model: &[u8]| -> ort::Result<Session> {
-            Session::builder(env)?
-                .with_intra_threads(threads)?
-                .commit_from_memory(model)
-        };
+    fn load(engine: &Engine, threads: usize) -> Result<Ocr> {
         Ok(Ocr {
-            detector: session(DETECTOR)?,
-            reader: session(READER)?,
+            detector: engine.load(DETECTOR, threads)?,
+            reader: engine.load(READER, threads)?,
             characters: CHARACTERS.chars().collect(),
         })
     }
@@ -132,12 +127,10 @@ impl Ocr {
         // The detector only accepts sides that are multiples of 32.
         let fit = |side: f32| ((side * scale / 32.0).round() as usize).max(1) * 32;
         let (w, h) = (fit(iw), fit(ih));
-        let input = Tensor::from_array(([1, 3, h, w], shrink(image, w, h)))?;
-        let output = self.detector.run(inputs![input])?;
-        let (_, scores) = output[0].try_extract_tensor::<f32>()?;
+        let scores = self.detector.run([1, 3, h, w], shrink(image, w, h))?;
 
         let (sx, sy) = (iw / w as f32, ih / h as f32);
-        let mut quads = boxes::find_boxes(scores, w, h);
+        let mut quads = boxes::find_boxes(&scores.values, w, h);
         for [x, y] in quads.iter_mut().flatten() {
             *x = (*x * sx).clamp(0.0, iw - 1.0);
             *y = (*y * sy).clamp(0.0, ih - 1.0);
@@ -148,10 +141,9 @@ impl Ocr {
 
     /// Returns the text and how sure the reader is of it, from 0 to 1.
     fn read_line(&mut self, crop: Crop) -> Result<(String, f32)> {
-        let input = Tensor::from_array(([1, 3, LINE_HEIGHT, crop.width], crop.pixels))?;
-        let output = self.reader.run(inputs![input])?;
-        let (shape, scores) = output[0].try_extract_tensor::<f32>()?;
-        Ok(decode(scores, shape[2] as usize, &self.characters))
+        let shape = [1, 3, LINE_HEIGHT, crop.width];
+        let scores = self.reader.run(shape, crop.pixels)?;
+        Ok(decode(&scores.values, scores.group, &self.characters))
     }
 }
 

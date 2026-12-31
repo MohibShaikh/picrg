@@ -1,12 +1,8 @@
 //! picrg: ripgrep for the text inside images.
 
-// The models misread every line on Mac, and a search tool that quietly finds nothing
-// is worse than one that won't install.
-#[cfg(target_os = "macos")]
-compile_error!("picrg does not work on macOS yet: https://github.com/MohibShaikh/picrg#install");
-
 mod boxes;
 mod cache;
+mod engine;
 mod mascot;
 mod ocr;
 mod output;
