@@ -1,18 +1,34 @@
 //! Step 1: find the images.
 
-use ignore::WalkBuilder;
+use crate::Args;
+use anyhow::Result;
+use ignore::{WalkBuilder, overrides::OverrideBuilder};
 use std::path::{Path, PathBuf};
 
 const EXTENSIONS: [&str; 8] = ["png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff"];
 
-/// Lists images under `roots`, skipping hidden and .gitignored files like rg does.
+/// Lists the images to search, skipping hidden and .gitignored files like rg does.
 /// A file named directly is always included, whatever its extension.
 /// The second list holds anything that could not be read.
-pub fn find_images(roots: &[PathBuf]) -> (Vec<PathBuf>, Vec<String>) {
+pub fn find_images(args: &Args) -> Result<(Vec<PathBuf>, Vec<String>)> {
+    let mut globs = OverrideBuilder::new(std::env::current_dir()?);
+    for glob in &args.glob {
+        globs.add(glob)?;
+    }
+    let globs = globs.build()?;
     let mut images = Vec::new();
     let mut errors = Vec::new();
-    for root in roots {
-        for entry in WalkBuilder::new(root).build() {
+    for root in &args.paths {
+        let walk = WalkBuilder::new(root)
+            .hidden(!args.hidden)
+            .ignore(!args.no_ignore)
+            .git_ignore(!args.no_ignore)
+            .git_global(!args.no_ignore)
+            .git_exclude(!args.no_ignore)
+            .parents(!args.no_ignore)
+            .overrides(globs.clone())
+            .build();
+        for entry in walk {
             match entry {
                 Ok(e) => {
                     let named_directly = e.depth() == 0;
@@ -26,7 +42,7 @@ pub fn find_images(roots: &[PathBuf]) -> (Vec<PathBuf>, Vec<String>) {
     }
     images.sort();
     images.dedup();
-    (images, errors)
+    Ok((images, errors))
 }
 
 fn has_image_extension(path: &Path) -> bool {

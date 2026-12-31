@@ -25,7 +25,8 @@ I measured that on a 2017 laptop CPU (i7-8650U) with no GPU.
 
 - **Private.** Everything runs on your machine. The OCR models are inside the program, so it never needs the network.
 - **One file.** No Python, no server, nothing to set up.
-- **Works like rg.** Same `path:line` output, same exit codes, so scripts and coding agents can use it too.
+- **Works like rg.** It has the same `path:line` output, exit codes and common flags.
+- **Made for AI agents too.** They can find the right screenshot without opening every one.
 
 ## Install
 
@@ -49,6 +50,24 @@ picrg --unsure ~/Pictures             # images with no text, or text it couldn't
 ```
 
 Exit codes are 0 for found, 1 for nothing found and 2 for an error. picrg skips hidden and gitignored files, and reads PNG, JPEG, WebP, BMP, GIF and TIFF.
+
+The usual rg flags work: `-i -S -w -F -e -l -c -n -m -A -B -C -g --hidden --no-ignore`. Run `picrg --help` for the rest.
+
+## Use it with AI agents
+
+```sh
+picrg --setup
+```
+
+This adds a short guide that tells your agent when to use picrg and when to just open the image. It works with Claude Code, Codex, Gemini CLI, Copilot CLI and OpenCode. It shows you which files it will write and asks first.
+
+I gave Claude Sonnet a folder of 24 made-up screenshots and asked which one showed a database connection problem. I ran it twice each way. Without picrg it opened all 24 images. With picrg it opened one, and got the same answer.
+
+If your AI app can't run commands, add picrg as an MCP server:
+
+```json
+{ "mcpServers": { "picrg": { "command": "picrg", "args": ["--mcp"] } } }
+```
 
 ## What it gets wrong
 

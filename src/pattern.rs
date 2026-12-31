@@ -5,21 +5,51 @@
 //! `reverted` finds `rever ted`, but only as whole words: otherwise "cat" would
 //! match "magic at".
 
+use crate::Args;
 use anyhow::Result;
 use regex::Regex;
 use regex_syntax::ParserBuilder;
 use regex_syntax::hir::{Class, Hir, HirKind, Look, Repetition};
 
-pub fn build(pattern: &str, plain_text: bool, ignore_case: bool) -> Result<Regex> {
-    let pattern = if plain_text {
-        regex::escape(pattern)
-    } else {
-        pattern.to_string()
+pub fn build(args: &Args) -> Result<Regex> {
+    let patterns: Vec<String> = args
+        .patterns
+        .iter()
+        .chain(&args.pattern)
+        .map(|pattern| match args.fixed_strings {
+            true => regex::escape(pattern),
+            false => pattern.clone(),
+        })
+        .collect();
+    let mut pattern = match patterns.as_slice() {
+        [only] => only.clone(),
+        several => format!("(?:{})", several.join(")|(?:")),
     };
+    let ignore_case = args.ignore_case || (args.smart_case && !has_capital(&pattern));
+    if args.word_regexp {
+        pattern = format!(r"\b(?:{pattern})\b");
+    }
+    parse(&pattern, ignore_case)
+}
+
+/// Whether the pattern has a capital letter, not counting codes such as `\S`.
+fn has_capital(pattern: &str) -> bool {
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            chars.next();
+        } else if c.is_uppercase() {
+            return true;
+        }
+    }
+    false
+}
+
+fn parse(pattern: &str, ignore_case: bool) -> Result<Regex> {
     let parsed = ParserBuilder::new()
         .case_insensitive(ignore_case)
         .build()
-        .parse(&pattern)?;
+        .parse(pattern)?;
     Ok(Regex::new(&forgive_spaces(&parsed).to_string())?)
 }
 
@@ -154,10 +184,31 @@ fn literal_char(hir: &Hir) -> Option<char> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser;
+
+    fn search_for(args: &[&str]) -> Result<Regex> {
+        // `--` for patterns such as `--release`.
+        let (options, pattern) = args.split_at(args.len() - 1);
+        let args = [&["picrg"], options, &["--"], pattern].concat();
+        build(&Args::parse_from(args))
+    }
+
+    #[test]
+    fn options_work_like_rg() {
+        let finds = |args: &[&str], line: &str| search_for(args).unwrap().is_match(line);
+        assert!(finds(&["-S", "error"], "ERROR"));
+        assert!(!finds(&["-S", "Error"], "ERROR"));
+        assert!(
+            finds(&["-S", r"error\S"], "ERROR!"),
+            "\\S is not a capital letter"
+        );
+        assert!(finds(&["-w", "cat|dog"], "a dog ran"));
+        assert!(!finds(&["-w", "cat|dog"], "dogs and concat"));
+    }
 
     #[track_caller]
     fn check(pattern: &str, line: &str, expected: bool) {
-        let found = build(pattern, false, false).unwrap().is_match(line);
+        let found = search_for(&[pattern]).unwrap().is_match(line);
         assert_eq!(found, expected, "{pattern:?} on {line:?}");
     }
 
@@ -190,7 +241,7 @@ mod tests {
         check("reverted", "re ver ted", false);
         check("eaten", "great en", false);
         assert!(
-            build("REVERTED", false, true)
+            search_for(&["-i", "REVERTED"])
                 .unwrap()
                 .is_match("Rever ted")
         );
@@ -203,9 +254,9 @@ mod tests {
         check(r"a.c", "abc", true);
         check(r"\bcat\b", "a cat sat", true);
         check("", "anything", true);
-        assert!(build("error", false, true).unwrap().is_match("ERROR"));
-        assert!(!build("error", false, false).unwrap().is_match("ERROR"));
-        assert!(!build("a.c", true, false).unwrap().is_match("abc"));
-        assert!(build("(", false, false).is_err());
+        assert!(search_for(&["-i", "error"]).unwrap().is_match("ERROR"));
+        assert!(!search_for(&["error"]).unwrap().is_match("ERROR"));
+        assert!(!search_for(&["-F", "a.c"]).unwrap().is_match("abc"));
+        assert!(search_for(&["("]).is_err());
     }
 }

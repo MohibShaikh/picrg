@@ -33,8 +33,11 @@ impl Printer<'_> {
             args,
             out: BufWriter::new(io::stdout()),
             for_people,
-            color: for_people && std::env::var_os("NO_COLOR").is_none(),
-            show_path: !matches!(args.paths.as_slice(), [only] if only.is_file()),
+            color: for_people
+                && args.color.as_deref() != Some("never")
+                && std::env::var_os("NO_COLOR").is_none(),
+            show_path: args.with_filename
+                || !matches!(args.paths.as_slice(), [only] if only.is_file()),
             home: std::env::home_dir(),
             matches: 0,
             images: 0,
@@ -63,6 +66,7 @@ impl Printer<'_> {
 
         let hits: Vec<usize> = (0..page.lines.len())
             .filter(|i| pattern.is_match(&page.lines[*i].text))
+            .take(self.args.max_count.unwrap_or(usize::MAX))
             .collect();
         if hits.is_empty() {
             return Ok(false);
@@ -72,6 +76,11 @@ impl Printer<'_> {
 
         if self.args.files_with_matches {
             writeln!(self.out, "{}", self.title(path, name))?;
+        } else if self.args.count {
+            if self.show_path {
+                write!(self.out, "{}:", self.title(path, name))?;
+            }
+            writeln!(self.out, "{}", hits.len())?;
         } else if self.args.json {
             self.json(&name, &page.lines, &hits)?;
         } else {
@@ -88,7 +97,7 @@ impl Printer<'_> {
         lines: &[Line],
         hits: &[usize],
     ) -> io::Result<()> {
-        let grouped = self.show_path && self.for_people;
+        let grouped = self.show_path && self.for_people && !self.args.no_heading;
         if grouped {
             writeln!(self.out, "{}", self.title(path, name.clone()))?;
         }
@@ -99,18 +108,22 @@ impl Printer<'_> {
         };
         let shown = &hits[..shown.min(hits.len())];
         let indent = if grouped { "  " } else { "" };
-        let blocks = blocks(lines, shown, self.args.context);
+        let blocks = blocks(lines, shown, self.args.context());
         for (n, block) in blocks.iter().enumerate() {
             // Like rg: `--` separates blocks, and `-` instead of `:` marks a nearby line.
             let first_overall = self.matches == hits.len() || grouped;
-            if self.args.context > 0 && (n > 0 || !first_overall) {
+            if self.args.context() != (0, 0) && (n > 0 || !first_overall) {
                 writeln!(self.out, "{indent}--")?;
             }
             for &i in block {
                 let (text, is_hit) = (&lines[i].text, hits.contains(&i));
+                let mark = if is_hit { ':' } else { '-' };
                 write!(self.out, "{indent}")?;
                 if self.show_path && !grouped {
-                    write!(self.out, "{name}{}", if is_hit { ':' } else { '-' })?;
+                    write!(self.out, "{name}{mark}")?;
+                }
+                if self.args.line_number {
+                    write!(self.out, "{}{mark}", i + 1)?;
                 }
                 match (self.color, is_hit) {
                     (true, true) => {
@@ -152,8 +165,11 @@ impl Printer<'_> {
                 "text": line.text,
                 "box": { "x": line.x, "y": line.y, "width": line.width, "height": line.height },
             });
-            if self.args.context > 0 {
-                let (above, below) = nearby(lines, i, self.args.context);
+            if self.args.line_number {
+                hit["line"] = (i + 1).into();
+            }
+            if self.args.context() != (0, 0) {
+                let (above, below) = nearby(lines, i, self.args.context());
                 hit["before"] = texts(above).into();
                 hit["after"] = texts(below).into();
             }
@@ -200,6 +216,12 @@ impl Printer<'_> {
             let (searched, seconds) = (plural(searched, "image"), took.as_secs_f64());
             eprintln!("{found}. Searched {searched} in {seconds:.2}s.");
         }
+        if searched == 0 {
+            eprintln!(
+                "picrg: found no images to search. Hidden and gitignored ones are skipped; \
+                 --hidden and --no-ignore include them"
+            );
+        }
         // This only matters when nothing matched: the text may be there but unreadable.
         if self.images == 0 && self.unsure > 0 {
             let unsure = plural(self.unsure, "image");
@@ -217,14 +239,14 @@ impl Printer<'_> {
 
 /// The lines directly above and below one line on the screen, top to bottom.
 /// Neighbours in reading order would be wrong: they are often in another column.
-fn nearby(lines: &[Line], hit: usize, count: usize) -> (Vec<usize>, Vec<usize>) {
+fn nearby(lines: &[Line], hit: usize, (above, below): (usize, usize)) -> (Vec<usize>, Vec<usize>) {
     let target = &lines[hit];
     let middle = |i: usize| lines[i].y as f32 + lines[i].height as f32 / 2.0;
     let same_column =
         |line: &Line| line.x < target.x + target.width && target.x < line.x + line.width;
     // How far below the target each line is, in line heights.
     let below_by = |i: usize| (middle(i) - middle(hit)) / target.height.max(1) as f32;
-    let nearest = |direction: f32| -> Vec<usize> {
+    let nearest = |direction: f32, count: usize| -> Vec<usize> {
         let distance = |i: &usize| below_by(*i) * direction;
         let mut found: Vec<usize> = (0..lines.len())
             .filter(|i| same_column(&lines[*i]) && distance(i) > 0.5)
@@ -235,13 +257,13 @@ fn nearby(lines: &[Line], hit: usize, count: usize) -> (Vec<usize>, Vec<usize>) 
         found.truncate(count);
         found
     };
-    let (mut above, below) = (nearest(-1.0), nearest(1.0));
+    let (mut above, below) = (nearest(-1.0, above), nearest(1.0, below));
     above.reverse();
     (above, below)
 }
 
 /// Each match with its nearby lines. Matches that share a line form one block.
-fn blocks(lines: &[Line], hits: &[usize], context: usize) -> Vec<Vec<usize>> {
+fn blocks(lines: &[Line], hits: &[usize], context: (usize, usize)) -> Vec<Vec<usize>> {
     let mut blocks: Vec<Vec<usize>> = Vec::new();
     for &hit in hits {
         let (mut block, below) = nearby(lines, hit, context);
@@ -303,9 +325,9 @@ mod tests {
             line("}", 50, 60, 10),
             line("footer", 50, 900, 100),
         ];
-        assert_eq!(nearby(&lines, 3, 1), (vec![1], vec![5]));
+        assert_eq!(nearby(&lines, 3, (1, 1)), (vec![1], vec![5]));
         assert_eq!(
-            nearby(&lines, 3, 5),
+            nearby(&lines, 3, (5, 5)),
             (vec![1], vec![5]),
             "the footer is too far away"
         );
@@ -314,9 +336,12 @@ mod tests {
     #[test]
     fn matches_that_share_lines_are_shown_once() {
         let lines: Vec<Line> = (0..8).map(|i| line("text", 0, i * 30, 100)).collect();
-        assert_eq!(blocks(&lines, &[1, 3], 1), [vec![0, 1, 2, 3, 4]]);
-        assert_eq!(blocks(&lines, &[1, 6], 1), [vec![0, 1, 2], vec![5, 6, 7]]);
-        assert_eq!(blocks(&lines, &[1, 2], 0), [vec![1], vec![2]]);
+        assert_eq!(blocks(&lines, &[1, 3], (1, 1)), [vec![0, 1, 2, 3, 4]]);
+        assert_eq!(
+            blocks(&lines, &[1, 6], (1, 1)),
+            [vec![0, 1, 2], vec![5, 6, 7]]
+        );
+        assert_eq!(blocks(&lines, &[1, 2], (0, 0)), [vec![1], vec![2]]);
     }
 
     #[test]
