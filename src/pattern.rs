@@ -1,13 +1,14 @@
 //! Builds the search pattern, forgiving the stray spaces OCR adds around symbols.
 //!
 //! OCR often reads `setError(x);` as `setError(x) ;` and `--flag` as `- -flag`.
-//! So next to a symbol, spaces are optional. Between letters and digits they still
-//! count: otherwise "cat" would match "magic at".
+//! So next to a symbol, spaces are optional. OCR also splits long words, so
+//! `reverted` finds `rever ted`, but only as whole words: otherwise "cat" would
+//! match "magic at".
 
 use anyhow::Result;
 use regex::Regex;
 use regex_syntax::ParserBuilder;
-use regex_syntax::hir::{Class, Hir, HirKind, Repetition};
+use regex_syntax::hir::{Class, Hir, HirKind, Look, Repetition};
 
 pub fn build(pattern: &str, plain_text: bool, ignore_case: bool) -> Result<Regex> {
     let pattern = if plain_text {
@@ -27,7 +28,7 @@ fn forgive_spaces(hir: &Hir) -> Hir {
         HirKind::Literal(_) | HirKind::Concat(_) => {
             let mut parts = Vec::new();
             split(hir, &mut parts);
-            join(parts)
+            join(forgive_splits(parts))
         }
         HirKind::Alternation(options) => {
             Hir::alternation(options.iter().map(forgive_spaces).collect())
@@ -59,6 +60,44 @@ fn split(hir: &Hir, parts: &mut Vec<Hir>) {
             Err(_) => parts.push(hir.clone()),
         },
         _ => parts.push(forgive_spaces(hir)),
+    }
+}
+
+/// Lets each word of 5 or more letters contain one stray space.
+fn forgive_splits(parts: Vec<Hir>) -> Vec<Hir> {
+    let mut out = Vec::new();
+    for run in parts.chunk_by(|a, b| is_letter(a) == is_letter(b)) {
+        if !is_letter(&run[0]) || run.len() < 5 {
+            out.extend_from_slice(run);
+            continue;
+        }
+        let edge = || Hir::look(Look::WordUnicode);
+        let mut ways = vec![Hir::concat(run.to_vec())];
+        // Splits leave at least two letters on each side.
+        ways.extend((2..run.len() - 1).map(|at| {
+            let mut way = vec![edge()];
+            way.extend_from_slice(&run[..at]);
+            way.push(Hir::literal(*b" "));
+            way.extend_from_slice(&run[at..]);
+            way.push(edge());
+            Hir::concat(way)
+        }));
+        out.push(Hir::alternation(ways));
+    }
+    out
+}
+
+/// One letter, or the two forms of it when ignoring case.
+fn is_letter(hir: &Hir) -> bool {
+    match hir.kind() {
+        HirKind::Class(Class::Unicode(class)) => {
+            let ranges = class.ranges();
+            ranges.len() <= 3
+                && ranges
+                    .iter()
+                    .all(|r| r.len() == 1 && r.start().is_alphabetic())
+        }
+        _ => literal_char(hir).is_some_and(char::is_alphabetic),
     }
 }
 
@@ -141,6 +180,20 @@ mod tests {
         check("not able", "notable", false);
         check("INV-20", "INV-2 0", false);
         check("not able", "not able", true);
+    }
+
+    #[test]
+    fn split_words_are_found() {
+        check("reverted", "invest rever ted", true);
+        check("invest reverted now", "invest rever ted now", true);
+        check("reverted", "it never ted", false);
+        check("reverted", "re ver ted", false);
+        check("eaten", "great en", false);
+        assert!(
+            build("REVERTED", false, true)
+                .unwrap()
+                .is_match("Rever ted")
+        );
     }
 
     #[test]

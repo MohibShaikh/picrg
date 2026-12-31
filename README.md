@@ -1,20 +1,31 @@
+<div align="center">
+
+<img src="assets/magpic.png" width="640" alt="picrg's welcome screen: a pixel-art magpie with a gold monocle, carrying a photo">
+
 # picrg
 
-ripgrep for the text inside your images.
+**Find any screenshot by the words in it.** Like ripgrep, for images.
 
-![picrg's welcome screen, with a magpie carrying a photo](assets/magpic.png)
+[![CI](https://github.com/MohibShaikh/picrg/actions/workflows/ci.yml/badge.svg)](https://github.com/MohibShaikh/picrg/actions/workflows/ci.yml)
 
-You remember a screenshot said "connection refused" but not which one it was. Search for it:
+<img src="assets/demo.gif" alt="Twelve screenshots in a folder. Searching for connection refused picks out the three that contain it, and one opens with the line highlighted.">
 
-```sh
-picrg -i "connection refused" ~/Pictures
-```
+<sub>The screenshots are made up. The matches and their positions are picrg's real output.</sub>
 
-![Search results grouped by image, with matches in red](assets/results.png)
+</div>
 
-The first search reads every image and saves the text. Later searches only look at the saved text. On my 2017 laptop CPU (i7-8650U), 434 images took 64 seconds the first time and about 40 ms after that.
+You remember a screenshot said "connection refused" but not which one it was. Now you can search for it.
 
-Everything runs on your machine. The OCR models are inside the program, so it never needs the network.
+| 434 screenshots | Time |
+|---|---|
+| First search, reads every image | 64 s |
+| Every search after that | 0.04 s |
+
+I measured that on a 2017 laptop CPU (i7-8650U) with no GPU.
+
+- **Private.** Everything runs on your machine. The OCR models are inside the program, so it never needs the network.
+- **One file.** No Python, no server, nothing to set up.
+- **Works like rg.** Same `path:line` output, same exit codes, so scripts and coding agents can use it too.
 
 ## Install
 
@@ -35,15 +46,13 @@ picrg --json "error" ~/Pictures       # one JSON object per match, with its posi
 picrg --unsure ~/Pictures             # images with no text, or text it couldn't read
 ```
 
-Piped output is `path:line` and the exit codes match rg: 0 found, 1 nothing found, 2 error. Scripts and coding agents can use it the same way they use rg.
-
-picrg skips hidden and gitignored files, and reads PNG, JPEG, WebP, BMP, GIF and TIFF.
+Exit codes are 0 for found, 1 for nothing found and 2 for an error. picrg skips hidden and gitignored files, and reads PNG, JPEG, WebP, BMP, GIF and TIFF.
 
 ## What it gets wrong
 
 OCR makes mistakes, so a missing match doesn't prove the text isn't there.
 
-- It adds stray spaces. picrg ignores them next to symbols, so `foo(x);` finds `foo(x) ;`. A word split in two, like `rever ted`, still gets missed.
+- It adds stray spaces. picrg allows for them next to symbols, so `foo(x);` finds `foo(x) ;`, and inside longer words, so `reverted` finds `rever ted`. Two stray spaces in one word still hide it.
 - It mixes up lookalikes such as `O` and `0`.
 - It reads English and other Latin-script languages only.
 - It can't read a page that is sideways or upside down, unless the photo has a rotation tag.

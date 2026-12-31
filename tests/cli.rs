@@ -20,7 +20,12 @@ fn finds_text_in_images_and_remembers_it() {
     for round in ["read", "saved"] {
         let found = picrg(&cache, &["failed to initialize", "images"]);
         let text = String::from_utf8(found.stdout).unwrap();
-        assert_eq!(found.status.code(), Some(0), "{round}");
+        let everything = picrg(&cache, &["", "images"]);
+        assert_eq!(
+            found.status.code(),
+            Some(0),
+            "{round}, but read: {everything:?}"
+        );
         assert_eq!(text.lines().count(), 1, "{round}: {text}");
         assert!(
             text.contains("terminal.png:error: failed to initialize function"),
