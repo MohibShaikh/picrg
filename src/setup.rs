@@ -23,7 +23,10 @@ fn places(home: &Path, claude: Option<PathBuf>) -> Vec<(&'static str, PathBuf)> 
         ".config/opencode",
     ];
     if others.iter().any(|dir| home.join(dir).is_dir()) {
-        places.push(("Codex, Gemini, Copilot, OpenCode", home.join(".agents")));
+        places.push((
+            "Codex, Antigravity, Gemini, Copilot, OpenCode",
+            home.join(".agents"),
+        ));
     }
     for (_, path) in &mut places {
         path.push("skills/picrg/SKILL.md");
@@ -36,7 +39,9 @@ pub fn run(yes: bool) -> Result<()> {
     let claude = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
     let places = places(&home, claude);
     if places.is_empty() {
-        bail!("found no Claude Code, Codex, Gemini, Copilot or OpenCode on this computer");
+        bail!(
+            "found no Claude Code, Codex, Antigravity, Gemini, Copilot or OpenCode on this computer"
+        );
     }
     let is_current = |path: &Path| std::fs::read_to_string(path).is_ok_and(|text| text == SKILL);
     let (done, todo): (Vec<_>, Vec<_>) = places.iter().partition(|(_, path)| is_current(path));

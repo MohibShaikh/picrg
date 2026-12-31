@@ -70,6 +70,62 @@ fn accepts_the_flags_people_know_from_rg() {
 }
 
 #[test]
+fn puts_what_it_finds_in_one_picture() {
+    let folder = std::env::temp_dir().join(format!("picrg-sheet-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = |name: &str| folder.join(name).to_str().unwrap().to_string();
+    let lines = |args: &[&str]| {
+        let output = picrg(&folder, args);
+        let text = String::from_utf8(output.stdout).unwrap().replace('\\', "/");
+        (output.status.code(), text)
+    };
+    let (sheet, crop) = (file("sheet.png"), file("crop.png"));
+    let (code, text) = lines(&["", "images", "--sheet", &sheet]);
+    assert_eq!((code, text.lines().count()), (Some(0), 2), "{text}");
+    // Making it again is fine, and the new one replaces the old.
+    let (_, text) = lines(&["", "images", "--sheet", &sheet, "--newest", "1"]);
+    assert_eq!(text.lines().count(), 1, "{text}");
+    let (_, text) = lines(&["-l", "failed to init", "images", "--crop", &crop]);
+    assert!(
+        text.starts_with("1 images/terminal.png:error: failed"),
+        "{text}"
+    );
+    assert!(std::fs::metadata(&crop).unwrap().len() > 1000);
+    // The folder's own sheet is not one of its images.
+    let (code, _) = lines(&["", &sheet, "--sheet", &sheet]);
+    assert_eq!(code, Some(1));
+
+    // Too many for one page: the numbers carry on, and later pages are safe to redo too.
+    let many = folder.join("many");
+    std::fs::create_dir_all(&many).unwrap();
+    for i in 0..23 {
+        let image = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/images/settings.png");
+        std::fs::copy(image, many.join(format!("{i}.png"))).unwrap();
+    }
+    // Saved among the images themselves, they must not be counted the second time.
+    let inside = many.join("sheet.png").to_str().unwrap().to_string();
+    for _ in 0..2 {
+        let (_, text) = lines(&["", many.to_str().unwrap(), "--sheet", &inside]);
+        assert_eq!(text.lines().count(), 23, "{text}");
+        assert!(text.lines().last().unwrap().starts_with("23 "), "{text}");
+        assert!(many.join("sheet-2.png").exists() && !many.join("sheet-3.png").exists());
+    }
+
+    // Someone's photo must survive a mistyped name.
+    let photo = file("photo.png");
+    std::fs::copy(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/images/settings.png"),
+        &photo,
+    )
+    .unwrap();
+    let before = std::fs::read(&photo).unwrap();
+    let (code, _) = lines(&["", "images", "--sheet", &photo]);
+    assert_eq!(code, Some(2));
+    assert_eq!(std::fs::read(&photo).unwrap(), before);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
 fn setup_adds_the_guide_only_where_agents_are() {
     let home = std::env::temp_dir().join(format!("picrg-home-{}", std::process::id()));
     std::fs::create_dir_all(home.join(".codex")).unwrap();

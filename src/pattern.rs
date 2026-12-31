@@ -25,11 +25,16 @@ pub fn build(args: &Args) -> Result<Regex> {
         [only] => only.clone(),
         several => format!("(?:{})", several.join(")|(?:")),
     };
-    let ignore_case = args.ignore_case || (args.smart_case && !has_capital(&pattern));
+    let ignore_case = args.ignore_case || !(args.case_sensitive || has_capital(&pattern));
     if args.word_regexp {
         pattern = format!(r"\b(?:{pattern})\b");
     }
-    parse(&pattern, ignore_case)
+    parse(&pattern, ignore_case).map_err(|e| match args.fixed_strings {
+        true => e,
+        false => e.context(
+            "that isn't a valid regular expression. Add -F to search for it as plain text",
+        ),
+    })
 }
 
 /// Whether the pattern has a capital letter, not counting codes such as `\S`.
@@ -101,20 +106,36 @@ fn forgive_splits(parts: Vec<Hir>) -> Vec<Hir> {
             out.extend_from_slice(run);
             continue;
         }
-        let edge = || Hir::look(Look::WordUnicode);
+        let (start, end) = (word_edge(&run[0]), word_edge(&run[run.len() - 1]));
         let mut ways = vec![Hir::concat(run.to_vec())];
         // Splits leave at least two letters on each side.
         ways.extend((2..run.len() - 1).map(|at| {
-            let mut way = vec![edge()];
+            let mut way = vec![start.clone()];
             way.extend_from_slice(&run[..at]);
             way.push(Hir::literal(*b" "));
             way.extend_from_slice(&run[at..]);
-            way.push(edge());
+            way.push(end.clone());
             Hir::concat(way)
         }));
         out.push(Hir::alternation(ways));
     }
     out
+}
+
+/// The edge of a word, next to this letter. The regex engine is many times slower with
+/// the edge that knows every alphabet, so only use it for letters that need it.
+fn word_edge(letter: &Hir) -> Hir {
+    let plain = match letter.kind() {
+        HirKind::Class(Class::Unicode(class)) => {
+            class.ranges().first().is_some_and(|r| r.start().is_ascii())
+        }
+        _ => literal_char(letter).is_some_and(|c| c.is_ascii()),
+    };
+    Hir::look(if plain {
+        Look::WordAscii
+    } else {
+        Look::WordUnicode
+    })
 }
 
 /// One letter, or the two forms of it when ignoring case.
@@ -196,10 +217,10 @@ mod tests {
     #[test]
     fn options_work_like_rg() {
         let finds = |args: &[&str], line: &str| search_for(args).unwrap().is_match(line);
-        assert!(finds(&["-S", "error"], "ERROR"));
-        assert!(!finds(&["-S", "Error"], "ERROR"));
+        assert!(finds(&["error"], "ERROR"));
+        assert!(!finds(&["Error"], "ERROR"));
         assert!(
-            finds(&["-S", r"error\S"], "ERROR!"),
+            finds(&[r"error\S"], "ERROR!"),
             "\\S is not a capital letter"
         );
         assert!(finds(&["-w", "cat|dog"], "a dog ran"));
@@ -255,7 +276,7 @@ mod tests {
         check(r"\bcat\b", "a cat sat", true);
         check("", "anything", true);
         assert!(search_for(&["-i", "error"]).unwrap().is_match("ERROR"));
-        assert!(!search_for(&["error"]).unwrap().is_match("ERROR"));
+        assert!(!search_for(&["-s", "error"]).unwrap().is_match("ERROR"));
         assert!(!search_for(&["-F", "a.c"]).unwrap().is_match("abc"));
         assert!(search_for(&["("]).is_err());
     }

@@ -109,7 +109,6 @@ fn search(arguments: &Value) -> Result<(String, bool)> {
         _ => path.into(),
     };
     let mut child = Command::new(std::env::current_exe()?)
-        .arg("--smart-case")
         .arg(format!(
             "--context={}",
             arguments["context"].as_u64().unwrap_or(0)

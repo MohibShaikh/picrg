@@ -3,6 +3,9 @@
 
 use crate::Args;
 use crate::ocr::{Line, Page};
+use crate::search::Answer;
+use crate::sheet::{self, Pick};
+use anyhow::Result;
 use regex::Regex;
 use serde_json::json;
 use std::io::{self, BufWriter, IsTerminal, Write};
@@ -24,6 +27,8 @@ pub struct Printer<'a> {
     images: usize,
     /// Images whose text may be incomplete, so "nothing found" is not certain.
     unsure: usize,
+    /// For `--sheet` and `--crop`, which need everything before they can start.
+    picks: Vec<Pick>,
 }
 
 impl Printer<'_> {
@@ -42,37 +47,91 @@ impl Printer<'_> {
             matches: 0,
             images: 0,
             unsure: 0,
+            picks: Vec::new(),
         }
     }
 
-    /// Prints what matches in one image and reports whether anything did.
-    pub fn page(&mut self, pattern: &Regex, path: &Path, page: &Page) -> io::Result<bool> {
-        // Like rg, show `a.png` rather than `./a.png`.
-        let name = path.strip_prefix(".").unwrap_or(path).display().to_string();
-        let unsure = page.lines.is_empty() || page.unclear > 0;
-        self.unsure += unsure as usize;
-
-        if self.args.unsure {
-            if unsure {
-                let why = match page.unclear {
-                    0 => "no text found".to_string(),
-                    n => format!("{} too unclear to read", plural(n, "line")),
-                };
-                self.images += 1;
-                writeln!(self.out, "{}: {why}", self.title(path, name))?;
+    /// Prints what one image gave and reports whether that was anything.
+    pub fn answer(&mut self, pattern: &Regex, path: &Path, answer: Answer) -> io::Result<bool> {
+        match answer {
+            Answer::Found(mut page, hits) if self.args.picture().is_some() => {
+                let mut line = 0..;
+                page.lines
+                    .retain(|_| line.next().is_some_and(|i| hits.contains(&i)));
+                self.matches += hits.len();
+                let shown = path.strip_prefix(".").unwrap_or(path);
+                self.pick(shown.to_path_buf(), page.lines);
+                Ok(true)
             }
-            return Ok(unsure);
+            Answer::Found(page, hits) => {
+                self.found(pattern, path, &page, &hits)?;
+                Ok(true)
+            }
+            Answer::Nothing { unsure } => {
+                self.unsure += unsure as usize;
+                Ok(false)
+            }
         }
+    }
 
-        let hits: Vec<usize> = (0..page.lines.len())
-            .filter(|i| pattern.is_match(&page.lines[*i].text))
-            .take(self.args.max_count.unwrap_or(usize::MAX))
-            .collect();
-        if hits.is_empty() {
+    pub fn pick(&mut self, path: PathBuf, lines: Vec<Line>) {
+        self.images += 1;
+        self.picks.push(Pick { path, lines });
+    }
+
+    /// Makes the picture `--sheet` or `--crop` asked for and prints what is in it.
+    /// Returns whether there was anything to show.
+    pub fn save_picture(&mut self) -> Result<bool> {
+        let Some(file) = self.args.picture() else {
+            return Ok(false);
+        };
+        let picks = std::mem::take(&mut self.picks);
+        if picks.is_empty() {
             return Ok(false);
         }
+        let (sheets, left_out) = sheet::save(file, picks, self.args.crop.is_some())?;
+        let mut number = 0;
+        let mut saved = Vec::new();
+        for sheet in &sheets {
+            let first = number + 1;
+            for label in &sheet.labels {
+                number += 1;
+                writeln!(self.out, "{number} {label}")?;
+            }
+            let numbers = match first == number {
+                true => first.to_string(),
+                false => format!("{first}-{number}"),
+            };
+            saved.push(format!("{numbers} in {}", sheet.file.display()));
+        }
+        self.out.flush()?;
+        if number > 0 {
+            eprintln!("picrg: saved {}", saved.join(", "));
+        }
+        if left_out > 0 {
+            eprintln!("picrg: {left_out} more didn't fit. Use a narrower pattern or --newest");
+        }
+        Ok(number > 0)
+    }
+
+    fn found(
+        &mut self,
+        pattern: &Regex,
+        path: &Path,
+        page: &Page,
+        hits: &[usize],
+    ) -> io::Result<()> {
+        // Like rg, show `a.png` rather than `./a.png`.
+        let name = path.strip_prefix(".").unwrap_or(path).display().to_string();
         self.matches += hits.len();
         self.images += 1;
+        if self.args.unsure {
+            let why = match page.unclear {
+                0 => "no text found".to_string(),
+                n => format!("{} too unclear to read", plural(n, "line")),
+            };
+            return writeln!(self.out, "{}: {why}", self.title(path, name));
+        }
 
         if self.args.files_with_matches {
             writeln!(self.out, "{}", self.title(path, name))?;
@@ -82,11 +141,11 @@ impl Printer<'_> {
             }
             writeln!(self.out, "{}", hits.len())?;
         } else if self.args.json {
-            self.json(&name, &page.lines, &hits)?;
+            self.json(&name, &page.lines, hits)?;
         } else {
-            self.lines(pattern, path, name, &page.lines, &hits)?;
+            self.lines(pattern, path, name, &page.lines, hits)?;
         }
-        Ok(true)
+        Ok(())
     }
 
     fn lines(
@@ -202,6 +261,13 @@ impl Printer<'_> {
 
     /// Goes to stderr, so it never mixes with results sent to another program.
     pub fn summary(&self, searched: usize, took: Duration) {
+        if searched == 0 {
+            eprintln!(
+                "picrg: found no images to search. Hidden and gitignored ones are skipped; \
+                 --hidden and --no-ignore include them"
+            );
+            return;
+        }
         let images = plural(self.images, "image");
         if self.for_people {
             let found = if self.args.unsure {
@@ -215,12 +281,6 @@ impl Printer<'_> {
             };
             let (searched, seconds) = (plural(searched, "image"), took.as_secs_f64());
             eprintln!("{found}. Searched {searched} in {seconds:.2}s.");
-        }
-        if searched == 0 {
-            eprintln!(
-                "picrg: found no images to search. Hidden and gitignored ones are skipped; \
-                 --hidden and --no-ignore include them"
-            );
         }
         // This only matters when nothing matched: the text may be there but unreadable.
         if self.images == 0 && self.unsure > 0 {

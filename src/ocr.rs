@@ -9,8 +9,7 @@ use crate::boxes::{self, Quad, distance};
 use crate::engine::{Engine, Model};
 use anyhow::Result;
 use image::{DynamicImage, ImageDecoder, ImageReader, RgbImage};
-use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::io::Cursor;
 
 const DETECTOR: &[u8] = include_bytes!("../models/det.onnx");
 const READER: &[u8] = include_bytes!("../models/rec.onnx");
@@ -27,7 +26,6 @@ const MAX_PIXELS: f32 = 6.0e6;
 const MIN_CONFIDENCE: f32 = 0.85;
 
 /// Everything read from one image.
-#[derive(Serialize, Deserialize)]
 pub struct Page {
     /// In reading order.
     pub lines: Vec<Line>,
@@ -36,7 +34,7 @@ pub struct Page {
 }
 
 /// A line of text and where it is, in pixels from the image's top-left corner.
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq)]
 pub struct Line {
     pub text: String,
     pub x: u32,
@@ -45,7 +43,8 @@ pub struct Line {
     pub height: u32,
 }
 
-/// Reads one image at a time. To read several at once, use one per thread.
+/// Reads one image at a time and remembers nothing between them. To read several at
+/// once, use one per thread.
 pub struct Ocr {
     detector: Model,
     reader: Model,
@@ -53,18 +52,7 @@ pub struct Ocr {
 }
 
 impl Ocr {
-    /// Makes enough readers to keep every core busy with this many images:
-    /// one core per image when there are plenty, several per image when there are few.
-    pub fn load_workers(images: usize) -> Result<Vec<Ocr>> {
-        let cores = num_cpus::get_physical().max(1);
-        let workers = cores.min(images).max(1);
-        let engine = Engine::new()?;
-        (0..workers)
-            .map(|_| Ocr::load(&engine, cores / workers))
-            .collect()
-    }
-
-    fn load(engine: &Engine, threads: usize) -> Result<Ocr> {
+    pub fn load(engine: &Engine, threads: usize) -> Result<Ocr> {
         Ok(Ocr {
             detector: engine.load(DETECTOR, threads)?,
             reader: engine.load(READER, threads)?,
@@ -72,16 +60,9 @@ impl Ocr {
         })
     }
 
-    pub fn read(&mut self, path: &Path) -> Result<Page> {
-        // Trust the file's contents over its extension: a .png is sometimes a JPEG.
-        let mut decoder = ImageReader::open(path)?
-            .with_guessed_format()?
-            .into_decoder()?;
-        // Phones often store photos sideways, with a note saying which way is up.
-        let orientation = decoder.orientation()?;
-        let mut image = DynamicImage::from_decoder(decoder)?;
-        image.apply_orientation(orientation);
-        let image = image.into_rgb8();
+    /// `file` is the image file's contents, still compressed.
+    pub fn read(&mut self, file: &[u8]) -> Result<Page> {
+        let image = open(file)?;
         let mut lines = Vec::new();
         let mut unclear = 0;
         for quad in self.find_lines(&image)? {
@@ -145,6 +126,19 @@ impl Ocr {
         let scores = self.reader.run(shape, crop.pixels)?;
         Ok(decode(&scores.values, scores.group, &self.characters))
     }
+}
+
+/// Unpacks an image file, the right way up.
+pub fn open(file: &[u8]) -> Result<RgbImage> {
+    // Trust the file's contents over its extension: a .png is sometimes a JPEG.
+    let mut decoder = ImageReader::new(Cursor::new(file))
+        .with_guessed_format()?
+        .into_decoder()?;
+    // Phones often store photos sideways, with a note saying which way is up.
+    let orientation = decoder.orientation()?;
+    let mut image = DynamicImage::from_decoder(decoder)?;
+    image.apply_orientation(orientation);
+    Ok(image.into_rgb8())
 }
 
 /// The reader slides along the line and scores every character at each step.
@@ -264,6 +258,12 @@ fn cut_out(image: &RgbImage, quad: &Quad) -> Option<Crop> {
     // The reader wants a multiple of 8; the leftover stays 0, which is mid-grey.
     let width = text_width.next_multiple_of(8);
     let mut pixels = vec![0.0; 3 * LINE_HEIGHT * width];
+    let mut put = |x: usize, y: usize, color: [f32; 3]| {
+        for (c, value) in color.into_iter().enumerate() {
+            let layer = 2 - c; // red, green, blue -> blue first
+            pixels[(layer * LINE_HEIGHT + y) * width + x] = to_model_range(value.clamp(0.0, 255.0));
+        }
+    };
 
     // When shrinking, average several samples per pixel so thin strokes survive.
     let samples = if zoom < 0.75 {
@@ -271,34 +271,39 @@ fn cut_out(image: &RgbImage, quad: &Quad) -> Option<Crop> {
     } else {
         1
     };
-    let weight = 1.0 / (samples * samples) as f32;
-    for y in 0..LINE_HEIGHT {
-        for x in 0..text_width {
-            let mut sum = [0.0; 3];
-            for sy in 0..samples {
-                for sx in 0..samples {
-                    let part = |i: usize, s: usize| i as f32 + s as f32 / samples as f32;
-                    let s = part(x, sx) / text_width as f32;
-                    let t = part(y, sy) / LINE_HEIGHT as f32;
-                    let at = |axis: usize| {
-                        origin[axis]
-                            + s * (along[axis] - origin[axis])
-                            + t * (down[axis] - origin[axis])
-                    };
-                    let color = if samples == 1 {
-                        sharp_sample(image, at(0), at(1))
-                    } else {
-                        nearest_sample(image, at(0), at(1))
-                    };
-                    for c in 0..3 {
-                        sum[c] += color[c] * weight;
+    let level = !sideways && tl[1] == tr[1] && tl[0] == bl[0];
+    if level {
+        // Nearly every line on a screen. Rows and columns can be mixed separately,
+        // which gives the same pixels for much less work.
+        let columns = mix(tl[0], length, text_width, samples, image.width());
+        let rows = mix(tl[1], thickness, LINE_HEIGHT, samples, image.height());
+        cut_level(image, &columns, &rows, put);
+    } else {
+        let weight = 1.0 / (samples * samples) as f32;
+        for y in 0..LINE_HEIGHT {
+            for x in 0..text_width {
+                let mut sum = [0.0; 3];
+                for sy in 0..samples {
+                    for sx in 0..samples {
+                        let part = |i: usize, s: usize| i as f32 + s as f32 / samples as f32;
+                        let s = part(x, sx) / text_width as f32;
+                        let t = part(y, sy) / LINE_HEIGHT as f32;
+                        let at = |axis: usize| {
+                            origin[axis]
+                                + s * (along[axis] - origin[axis])
+                                + t * (down[axis] - origin[axis])
+                        };
+                        let color = if samples == 1 {
+                            sharp_sample(image, at(0), at(1))
+                        } else {
+                            nearest_sample(image, at(0), at(1))
+                        };
+                        for c in 0..3 {
+                            sum[c] += color[c] * weight;
+                        }
                     }
                 }
-            }
-            for (c, value) in sum.into_iter().enumerate() {
-                let layer = 2 - c; // red, green, blue -> blue first
-                pixels[(layer * LINE_HEIGHT + y) * width + x] =
-                    to_model_range(value.clamp(0.0, 255.0));
+                put(x, y, sum);
             }
         }
     }
@@ -311,6 +316,72 @@ fn cut_out(image: &RgbImage, quad: &Quad) -> Option<Crop> {
     Some(Crop { width, pixels })
 }
 
+/// Which input pixels make up one output pixel along one side: the first, then how much
+/// of it and of each one after it.
+type Mix = (usize, Vec<f32>);
+
+/// Spreads `length` input pixels from `start` over `out` output pixels, sampling at the
+/// same points as `sharp_sample` and `nearest_sample`.
+fn mix(start: f32, length: f32, out: usize, samples: usize, limit: u32) -> Vec<Mix> {
+    let last = limit as i32 - 1;
+    let one = |i: usize| -> Mix {
+        let mut parts = Vec::new();
+        for s in 0..samples {
+            let at = start + (i as f32 + s as f32 / samples as f32) / out as f32 * length;
+            if samples > 1 {
+                parts.push((at.round() as i32, 1.0 / samples as f32));
+            } else {
+                parts.extend((at.floor() as i32 - 1..).zip(sharp_weights(at - at.floor())));
+            }
+        }
+        parts.iter_mut().for_each(|(p, _)| *p = (*p).clamp(0, last));
+        let first = parts.iter().map(|(p, _)| *p).min().unwrap_or(0);
+        let end = parts.iter().map(|(p, _)| *p).max().unwrap_or(0);
+        let mut weights = vec![0.0; (end - first + 1) as usize];
+        for (p, weight) in parts {
+            weights[(p - first) as usize] += weight;
+        }
+        (first as usize, weights)
+    };
+    (0..out).map(one).collect()
+}
+
+fn cut_level(
+    image: &RgbImage,
+    columns: &[Mix],
+    rows: &[Mix],
+    mut put: impl FnMut(usize, usize, [f32; 3]),
+) {
+    let stride = image.width() as usize * 3;
+    let first = rows.iter().map(|(at, _)| *at).min().unwrap_or(0);
+    let end = rows.iter().map(|(at, w)| at + w.len()).max().unwrap_or(0);
+    let mut narrow = Vec::with_capacity((end - first) * columns.len());
+    for y in first..end {
+        let row = &image.as_raw()[y * stride..][..stride];
+        for (at, weights) in columns {
+            let mut sum = [0.0; 3];
+            for (pixel, weight) in row[at * 3..].chunks_exact(3).zip(weights) {
+                for c in 0..3 {
+                    sum[c] += pixel[c] as f32 * weight;
+                }
+            }
+            narrow.push(sum);
+        }
+    }
+    for (y, (at, weights)) in rows.iter().enumerate() {
+        for x in 0..columns.len() {
+            let mut sum = [0.0; 3];
+            for (k, weight) in weights.iter().enumerate() {
+                let pixel: [f32; 3] = narrow[(at - first + k) * columns.len() + x];
+                for c in 0..3 {
+                    sum[c] += pixel[c] * weight;
+                }
+            }
+            put(x, y, sum);
+        }
+    }
+}
+
 fn pixel(image: &RgbImage, x: i32, y: i32) -> [f32; 3] {
     let x = x.clamp(0, image.width() as i32 - 1) as u32;
     let y = y.clamp(0, image.height() as i32 - 1) as u32;
@@ -321,16 +392,17 @@ fn nearest_sample(image: &RgbImage, x: f32, y: f32) -> [f32; 3] {
     pixel(image, x.round() as i32, y.round() as i32)
 }
 
-/// Bicubic sampling: blends the 4 x 4 pixels around a point, keeping edges crisp
+/// Bicubic sampling: how much of the 4 pixels around a point to use, keeping edges crisp
 /// when small text is enlarged. Same curve as OpenCV's INTER_CUBIC.
+fn sharp_weights(f: f32) -> [f32; 4] {
+    const A: f32 = -0.75;
+    let near = |d: f32| ((A + 2.0) * d - (A + 3.0)) * d * d + 1.0;
+    let far = |d: f32| ((A * d - 5.0 * A) * d + 8.0 * A) * d - 4.0 * A;
+    [far(1.0 + f), near(f), near(1.0 - f), far(2.0 - f)]
+}
+
 fn sharp_sample(image: &RgbImage, x: f32, y: f32) -> [f32; 3] {
-    let weights = |f: f32| {
-        const A: f32 = -0.75;
-        let near = |d: f32| ((A + 2.0) * d - (A + 3.0)) * d * d + 1.0;
-        let far = |d: f32| ((A * d - 5.0 * A) * d + 8.0 * A) * d - 4.0 * A;
-        [far(1.0 + f), near(f), near(1.0 - f), far(2.0 - f)]
-    };
-    let (wx, wy) = (weights(x - x.floor()), weights(y - y.floor()));
+    let (wx, wy) = (sharp_weights(x - x.floor()), sharp_weights(y - y.floor()));
     let (x0, y0) = (x.floor() as i32 - 1, y.floor() as i32 - 1);
     let mut out = [0.0; 3];
     for (j, wy) in wy.into_iter().enumerate() {
@@ -359,6 +431,40 @@ mod tests {
         let (text, confidence) = decode(&scores, 4, &['a', 'b', ' ']);
         assert_eq!(text, "aab b");
         assert!(confidence > 0.9);
+    }
+
+    #[test]
+    fn the_quick_way_to_cut_gives_the_same_pixels() {
+        let image = RgbImage::from_fn(200, 90, |x, y| {
+            image::Rgb([(x * 7 + y * 13) as u8, (x * y) as u8, (x * 31) as u8])
+        });
+        // The last one hangs over the edge. Heights cover both enlarging and shrinking.
+        for (x, y, w, h) in [
+            (10.3, 5.6, 90.0, 21.4),
+            (3.0, 2.2, 150.5, 80.0),
+            (190.0, 60.0, 9.0, 29.0),
+        ] {
+            let level: Quad = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
+            let mut tilted = level;
+            tilted[1][1] += 1e-4; // Too little to matter, enough to take the slow way.
+            let (quick, slow) = (
+                cut_out(&image, &level).unwrap(),
+                cut_out(&image, &tilted).unwrap(),
+            );
+            assert_eq!(quick.width, slow.width);
+            let off = quick
+                .pixels
+                .iter()
+                .zip(&slow.pixels)
+                .map(|(a, b)| (a - b).abs());
+            // Rounding to the nearest pixel may differ right on a boundary.
+            let wrong = off.filter(|d| *d > 0.02).count();
+            assert!(
+                wrong * 50 < quick.pixels.len(),
+                "{wrong} of {} at height {h}",
+                quick.pixels.len()
+            );
+        }
     }
 
     #[test]

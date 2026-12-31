@@ -14,12 +14,17 @@
 
 </div>
 
-You remember a screenshot said "connection refused" but not which one it was. Now you can search for it.
+You remember a screenshot said "connection refused" but not which one it was. Now you can search for it:
 
-| 434 screenshots | Time |
+```sh
+npm install -g picrg
+picrg "connection refused" ~/Pictures
+```
+
+| 435 images | Time |
 |---|---|
-| First search, reads every image | 64 s |
-| Every search after that | 0.04 s |
+| First search, reads every image | 49 s |
+| Every search after that | 0.02 s |
 
 I measured that on a 2017 laptop CPU (i7-8650U) with no GPU.
 
@@ -36,22 +41,45 @@ npm install -g picrg
 
 or `cargo install picrg`, or download it from [Releases](https://github.com/MohibShaikh/picrg/releases).
 
-It runs on Linux (x64 and arm64, glibc 2.39 or newer, such as Ubuntu 24.04) and Windows x64. It doesn't work on macOS yet.
+It runs on Macs with Apple silicon, Linux (x64 and arm64, glibc 2.39 or newer, such as Ubuntu 24.04) and Windows x64. The first search is slower on a Mac, which uses a different engine to run the models.
 
 ## Use
 
 ```sh
-picrg "error" ~/Pictures              # search a folder
-picrg -i -C 2 "error" ~/Pictures      # ignore case, show 2 lines above and below
-picrg -l "INV-\d+" ~/receipts         # regex, print file names only
-picrg "" photo.png                    # print all the text in one image
-picrg --json "error" ~/Pictures       # one JSON object per match, with its position
-picrg --unsure ~/Pictures             # images with no text, or text it couldn't read
+picrg "error"                    # search this folder
+picrg "error" ~/Pictures         # search another folder
+picrg "" photo.png               # print all the text in one image
+picrg "" --newest 1 ~/Pictures   # print the text of your latest screenshot
 ```
+
+Lowercase also finds capitals, so `error` finds `Error`.
+
+To look at many images at once, put them in one numbered picture:
+
+```sh
+picrg "error" shots/ --sheet found.png          # every image that matches
+picrg "error" shots/ --crop close.png           # only the matching parts, at full size
+picrg "" shots/ --newest 12 --sheet recent.png  # your 12 newest, without reading any text
+```
+
+picrg prints which number is which file, and adds pages such as `found-2.png` when one is full. It won't save over an image it didn't make.
+
+<details>
+<summary>More options, for scripts and regex</summary>
+
+```sh
+picrg -l "INV-\d+" ~/receipts    # regular expression, print file names only
+picrg -F "foo(x)" shots/         # plain text, for searches with symbols
+picrg -C 2 "error" shots/        # show 2 lines above and below
+picrg --json "error" shots/      # one JSON object per match, with its position
+picrg --unsure shots/            # images with no text, or text it couldn't read
+```
+
+The usual rg flags work too: `-i -s -w -e -c -n -m -A -B -g --hidden --no-ignore`. `picrg --help` explains them all.
 
 Exit codes are 0 for found, 1 for nothing found and 2 for an error. picrg skips hidden and gitignored files, and reads PNG, JPEG, WebP, BMP, GIF and TIFF.
 
-The usual rg flags work: `-i -S -w -F -e -l -c -n -m -A -B -C -g --hidden --no-ignore`. Run `picrg --help` for the rest.
+</details>
 
 ## Use it with AI agents
 
@@ -59,7 +87,7 @@ The usual rg flags work: `-i -S -w -F -e -l -c -n -m -A -B -C -g --hidden --no-i
 picrg --setup
 ```
 
-This adds a short guide that tells your agent when to use picrg and when to just open the image. It works with Claude Code, Codex, Gemini CLI, Copilot CLI and OpenCode. It shows you which files it will write and asks first.
+This adds a short guide that tells your agent when to use picrg and when to just open the image. It works with Claude Code, Codex, Antigravity, Gemini CLI, Copilot CLI and OpenCode. It shows you which files it will write and asks first.
 
 I gave Claude Sonnet a folder of 24 made-up screenshots and asked which one showed a database connection problem. I ran it twice each way. Without picrg it opened all 24 images. With picrg it opened one, and got the same answer.
 
@@ -68,6 +96,15 @@ If your AI app can't run commands, add picrg as an MCP server:
 ```json
 { "mcpServers": { "picrg": { "command": "picrg", "args": ["--mcp"] } } }
 ```
+
+## Compared with picgrep and Tesseract
+
+| 60 screenshots, 1,080 lines | picrg | picgrep 0.3.4 | Tesseract 5.5 |
+|---|---|---|---|
+| First read | 11.5 s | 59 s | 21 s |
+| Lines read perfectly | 99.4% | 98.7% | 98.0% |
+
+I generated the screenshots, so they are cleaner than real ones. All three ran on the laptop above, picgrep and Tesseract in Docker. picgrep also finds objects, layouts and similar photos. picrg only finds text.
 
 ## What it gets wrong
 
@@ -82,8 +119,10 @@ OCR makes mistakes, so a missing match doesn't prove the text isn't there.
 
 In `~/.cache/picrg`, or `$XDG_CACHE_HOME/picrg` if you set that. It holds the text of every image you've searched, so treat it like the images themselves. Delete the folder to start over.
 
+picrg recognises an image by its contents, so it doesn't read one again after you rename, move or copy it. When it reads new images, it also forgets the ones you deleted from that folder. Several agents can search at the same time.
+
 ## Credits
 
-The OCR models are [sumoOCR tiny](https://github.com/docsumo/sumoOCR-tiny) by Docsumo, based on PaddleOCR. Both are Apache-2.0, and [models/NOTICE](models/NOTICE) lists my changes. [picgrep](https://github.com/sunmodza/picgrep) gave me the idea. It also finds objects and layouts, so try it if text isn't enough.
+The OCR models are [sumoOCR tiny](https://github.com/docsumo/sumoOCR-tiny) by Docsumo, based on PaddleOCR. Both are Apache-2.0, and [models/NOTICE](models/NOTICE) lists my changes. [picgrep](https://github.com/sunmodza/picgrep) gave me the idea.
 
 picrg itself is MIT.
