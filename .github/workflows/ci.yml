@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main]
+    branches: [main, mac]
     tags: ["v*"]
   pull_request:
 permissions:
@@ -24,6 +24,11 @@ jobs:
       - uses: actions/checkout@v4
       - run: cargo test --release --locked
       - run: cargo build --release --locked
+      - name: Show everything it reads
+        run: |
+          mkdir c1
+          time XDG_CACHE_HOME=$PWD/c1 target/release/picrg --json "" tests/images > out.jsonl
+          echo BEGIN; cat out.jsonl; echo END
       - name: Package
         run: |
           mkdir dist
