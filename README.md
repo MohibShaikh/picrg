@@ -17,7 +17,7 @@
 You remember a screenshot said "connection refused" but not which one it was. Now you can search for it:
 
 ```sh
-npm install -g picrg
+npm install -g picrg-cli
 picrg "connection refused" ~/Pictures
 ```
 
@@ -36,7 +36,7 @@ I measured that on a 2017 laptop CPU (i7-8650U) with no GPU.
 ## Install
 
 ```sh
-npm install -g picrg
+npm install -g picrg-cli
 ```
 
 or `cargo install picrg`, or download it from [Releases](https://github.com/MohibShaikh/picrg/releases).
